@@ -22,6 +22,7 @@ struct Runtime {
 struct AppState {
     runtime: Mutex<Runtime>,
     directory: PathBuf,
+    position_saver: position::PositionSaver,
 }
 
 #[derive(Serialize)]
@@ -188,7 +189,13 @@ fn local_ip_suffix() -> Option<String> {
 }
 
 #[tauri::command]
-fn hide_window(window: tauri::WebviewWindow) -> Result<(), String> {
+fn show_window(app: tauri::AppHandle) {
+    desktop::show_window(&app);
+}
+
+#[tauri::command]
+fn hide_window(state: tauri::State<'_, AppState>, window: tauri::WebviewWindow) -> Result<(), String> {
+    state.position_saver.flush();
     window.hide().map_err(|e| e.to_string())
 }
 
@@ -256,10 +263,12 @@ pub fn run() {
                 warnings.push(error);
             }
             if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
                 window.set_always_on_top(config.always_on_top)?;
                 window.set_size(position::mode_size(config.mini_mode))?;
                 position::restore(&window, &directory)?;
             }
+            let position_saver = position::PositionSaver::new(directory.join("window-position.json"));
             app.manage(AppState {
                 runtime: Mutex::new(Runtime {
                     config,
@@ -267,6 +276,7 @@ pub fn run() {
                     pomodoro: None,
                 }),
                 directory,
+                position_saver,
             });
             desktop::setup_tray(app)?;
             desktop::start_clock(app.handle().clone());
@@ -278,19 +288,17 @@ pub fn run() {
             }
             if let tauri::WindowEvent::Moved(point) = event {
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    let saved = position::SavedPosition {
+                    state.position_saver.schedule(position::SavedPosition {
                         x: point.x,
                         y: point.y,
-                    };
-                    if let Err(error) =
-                        config::write_json(&state.directory.join("window-position.json"), &saved)
-                    {
-                        eprintln!("窗口位置保存失败：{error}");
-                    }
+                    });
                 }
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    state.position_saver.flush();
+                }
                 let _ = window.hide();
             }
         })
@@ -299,6 +307,7 @@ pub fn run() {
             save_config,
             get_countdown_stats,
             get_app_info,
+            show_window,
             hide_window,
             set_pomodoro_tooltip,
             toggle_pin,

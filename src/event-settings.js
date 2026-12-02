@@ -68,14 +68,39 @@ export function setupEventSettings(onSave) {
       date: field(row, "eventDate").value, time: field(row, "eventTime").value,
       yearly: field(row, "eventYearly").checked, createdAt: Number(row.dataset.createdAt),
     }));
+    const validDate = value => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const [y, m, d] = value.split("-").map(Number);
+      const parsed = new Date(y, m - 1, d);
+      return parsed.getFullYear() === y && parsed.getMonth() === m - 1 && parsed.getDate() === d;
+    };
+    const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
     if (custom.some(item => !item.title)) {
       error.textContent = "请输入自定义事件名称";
       error.hidden = false;
       return;
     }
+    if (custom.some(item => !validDate(item.date))) {
+      error.textContent = "请选择有效的自定义事件日期";
+      error.hidden = false;
+      return;
+    }
+    if (custom.some(item => !validTime(item.time))) {
+      error.textContent = "请选择有效的自定义事件时间";
+      error.hidden = false;
+      return;
+    }
+    const paydayEnabled = fields.payday.checked;
+    const rawPayday = fields.paydayDate.valueAsNumber;
+    if (paydayEnabled && (!Number.isInteger(rawPayday) || rawPayday < 1 || rawPayday > 31)) {
+      error.textContent = "发薪日请填写 1 到 31 之间的日期";
+      error.hidden = false;
+      return;
+    }
+    const paydayDay = Number.isInteger(rawPayday) && rawPayday >= 1 && rawPayday <= 31 ? rawPayday : settings.payday.day;
     const next = {
       weekend: { enabled: fields.weekend.checked, weekday: Number(fields.weekday.value), time: fields.weekendTime.value },
-      payday: { enabled: fields.payday.checked, day: fields.paydayDate.valueAsNumber },
+      payday: { enabled: paydayEnabled, day: paydayDay },
       custom, priority: fields.priority.value,
     };
     try {

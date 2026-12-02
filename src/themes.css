@@ -1,9 +1,12 @@
-:root {
+:is(.widget, .mini-widget, dialog, main) {
   color-scheme: dark;
 }
 
-:root[data-theme="pink"] {
+:root[data-theme="pink"] :is(.widget, .mini-widget, dialog, main) {
   color-scheme: light;
+}
+
+:root[data-theme="pink"] {
   --text: #3d2430;
   --muted-text: #73505c;
   --accent: #a22e53;

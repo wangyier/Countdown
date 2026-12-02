@@ -2,7 +2,7 @@ use crate::{AppState, calculator};
 use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::{
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{
@@ -268,10 +268,13 @@ impl Hover {
 }
 
 #[derive(Default)]
-struct HoverState(Mutex<Option<Hover>>);
+struct HoverState {
+    hover: Mutex<Option<Hover>>,
+    wake: Condvar,
+}
 
 pub(super) fn setup(app: &tauri::App) -> tauri::Result<()> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("tray.html".into()))
+    let flyout = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("tray.html".into()))
         .title("我要第一个溜")
         .inner_size(f64::from(WIDTH), 172.0)
         .visible(false)
@@ -284,33 +287,38 @@ pub(super) fn setup(app: &tauri::App) -> tauri::Result<()> {
         .skip_taskbar(true)
         .resizable(false)
         .build()?;
+    let _ = flyout.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
     app.manage(HoverState::default());
     let app = app.handle().clone();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(POLL);
-            let active = app
-                .state::<HoverState>()
-                .0
-                .lock()
-                .is_ok_and(|hover| hover.is_some());
-            if active {
-                let handle = app.clone();
-                if app
-                    .run_on_main_thread(move || {
-                        if let Err(error) = tick(&handle) {
-                            eprintln!("托盘悬浮面板更新失败：{error}");
-                            if let Ok(mut hover) = handle.state::<HoverState>().0.lock() {
-                                *hover = None;
-                            }
-                            hide(&handle);
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
+            let state = app.state::<HoverState>();
+            let Ok(mut guard) = state.hover.lock() else {
+                break;
+            };
+            while guard.is_none() {
+                guard = match state.wake.wait(guard) {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
             }
+            drop(guard);
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    if let Err(error) = tick(&handle) {
+                        eprintln!("托盘悬浮面板更新失败：{error}");
+                        if let Ok(mut hover) = handle.state::<HoverState>().hover.lock() {
+                            *hover = None;
+                        }
+                        hide(&handle);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+            std::thread::sleep(POLL);
         }
     });
     Ok(())
@@ -318,14 +326,15 @@ pub(super) fn setup(app: &tauri::App) -> tauri::Result<()> {
 
 pub(super) fn track(app: &tauri::AppHandle, rect: Rect) {
     let state = app.state::<HoverState>();
-    if let Ok(mut hover) = state.0.lock() {
+    if let Ok(mut hover) = state.hover.lock() {
         Hover::track(&mut hover, Bounds::from_tray(rect), Instant::now());
+        state.wake.notify_one();
     }
 }
 
 pub(super) fn dismiss(app: &tauri::AppHandle, rect: Rect) {
     if let Some(state) = app.try_state::<HoverState>() {
-        if let Ok(mut hover) = state.0.lock() {
+        if let Ok(mut hover) = state.hover.lock() {
             Hover::track(&mut hover, Bounds::from_tray(rect), Instant::now());
             if let Some(hover) = hover.as_mut() {
                 hover.dismissed = true;
@@ -338,7 +347,7 @@ pub(super) fn dismiss(app: &tauri::AppHandle, rect: Rect) {
 
 pub(super) fn leave(app: &tauri::AppHandle) {
     let state = app.state::<HoverState>();
-    if let Ok(mut hover) = state.0.lock() {
+    if let Ok(mut hover) = state.hover.lock() {
         if hover.as_ref().is_some_and(|session| session.dismissed) {
             *hover = None;
         }
@@ -356,7 +365,7 @@ fn tick(app: &tauri::AppHandle) -> tauri::Result<()> {
         return Ok(());
     };
     let state = app.state::<HoverState>();
-    let Ok(mut state) = state.0.lock() else {
+    let Ok(mut state) = state.hover.lock() else {
         return Ok(());
     };
     let Some(hover) = state.as_mut() else {

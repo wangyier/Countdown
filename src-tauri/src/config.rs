@@ -45,34 +45,35 @@ impl Default for WorkConfig {
     }
 }
 
+fn parse_hhmm(value: &str, format_err: &str, range_err: &str) -> Result<NaiveTime, String> {
+    if value.len() != 5
+        || value.as_bytes()[2] != b':'
+        || ![0, 1, 3, 4]
+            .into_iter()
+            .all(|i| value.as_bytes()[i].is_ascii_digit())
+    {
+        return Err(format_err.into());
+    }
+    NaiveTime::parse_from_str(value, "%H:%M").map_err(|_| range_err.into())
+}
+
 impl WorkConfig {
     pub fn reminder_time(&self) -> Result<NaiveTime, String> {
-        let value = &self.reminder_time;
-        if value.len() != 5
-            || value.as_bytes()[2] != b':'
-            || ![0, 1, 3, 4]
-                .into_iter()
-                .all(|i| value.as_bytes()[i].is_ascii_digit())
-        {
-            return Err("外卖提醒时间请使用 HH:MM 格式".into());
-        }
-        NaiveTime::parse_from_str(value, "%H:%M")
-            .map_err(|_| "请输入有效的外卖提醒时间（00:00—23:59）".into())
+        parse_hhmm(
+            &self.reminder_time,
+            "外卖提醒时间请使用 HH:MM 格式",
+            "请输入有效的外卖提醒时间（00:00—23:59）",
+        )
     }
 
     pub fn times(&self) -> Result<[NaiveTime; 4], String> {
         self.reminder_time()?;
         let parse = |value: &str| {
-            if value.len() != 5
-                || value.as_bytes()[2] != b':'
-                || ![0, 1, 3, 4]
-                    .into_iter()
-                    .all(|index| value.as_bytes()[index].is_ascii_digit())
-            {
-                return Err("时间请使用 HH:MM 格式".to_string());
-            }
-            NaiveTime::parse_from_str(value, "%H:%M")
-                .map_err(|_| "请输入有效时间（00:00—23:59）".to_string())
+            parse_hhmm(
+                value,
+                "时间请使用 HH:MM 格式",
+                "请输入有效时间（00:00—23:59）",
+            )
         };
         let times = [
             parse(&self.start_time)?,
@@ -98,8 +99,12 @@ pub fn load(path: &Path) -> Result<WorkConfig, String> {
     Ok(config)
 }
 
-// Write and flush a sibling temporary file before replacing the saved configuration.
+// Write a sibling temporary file before replacing the saved JSON.
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+    write_json_with_sync(path, value, true)
+}
+
+pub fn write_json_with_sync(path: &Path, value: &impl Serialize, sync: bool) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let parent = path.parent().ok_or("无效的配置路径")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -107,7 +112,9 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let result = (|| {
         let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
+        if sync {
+            file.sync_all().map_err(|e| e.to_string())?;
+        }
         drop(file);
         fs::rename(&temporary, path).map_err(|e| e.to_string())
     })();

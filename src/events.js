@@ -12,9 +12,13 @@ const atTime = (date, time) => {
 export function loadEvents(storage) {
   try {
     const saved = JSON.parse(storage.getItem(EVENT_STORAGE_KEY) ?? "null");
+    const weekday = Number.isInteger(saved?.weekend?.weekday) && saved.weekend.weekday >= 0 && saved.weekend.weekday <= 6
+      ? saved.weekend.weekday : 5;
+    const paydayDay = Number.isInteger(saved?.payday?.day) && saved.payday.day >= 1 && saved.payday.day <= 31
+      ? saved.payday.day : 15;
     return {
-      weekend: { enabled: false, weekday: 5, time: "", ...saved?.weekend },
-      payday: { enabled: false, day: 15, ...saved?.payday },
+      weekend: { enabled: false, ...saved?.weekend, weekday, time: typeof saved?.weekend?.time === "string" ? saved.weekend.time : "" },
+      payday: { enabled: false, ...saved?.payday, day: paydayDay },
       custom: Array.isArray(saved?.custom) ? saved.custom.filter(event =>
         typeof event?.id === "string" && typeof event.title === "string"
         && typeof event.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(event.date)

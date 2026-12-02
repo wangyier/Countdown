@@ -30,6 +30,8 @@ let miniMenuReturnFocus;
 let noticeTimeout;
 let lastSyncTime = 0;
 let lastInfoTime = 0;
+let lastDate;
+let lastConfigSignature;
 let connectionError = false;
 let stopped = false;
 const unlisteners = [];
@@ -177,7 +179,7 @@ function togglePomodoro() {
     const short = shortFocus(plan);
     if (!short) {
       notify(plan?.available ? `距离${plan.cutoff}不足 1 分钟` : plan?.unavailable ?? "正在读取作息");
-      return;
+      return false;
     }
     pomodoro.startWrapUp(now, short);
     notify(`已开始 ${short} 分钟收尾`);
@@ -186,6 +188,7 @@ function togglePomodoro() {
     savePomodoro();
   }
   renderPomodoro(now);
+  return true;
 }
 $("#pomodoro-start").addEventListener("click", togglePomodoro);
 $("#pomodoro-reset").addEventListener("click", () => {
@@ -229,6 +232,7 @@ if (desktop) {
 
 function renderConfig(value) {
   config = value;
+  lastConfigSignature = JSON.stringify(value);
   document.documentElement.dataset.theme = value.theme === "pink" ? "pink" : "green";
   document.body.dataset.mini = String(Boolean(value.mini_mode));
   $("#widget").hidden = Boolean(value.mini_mode);
@@ -287,13 +291,21 @@ function renderStats(value) {
     progressLabel: "有效工时完成比例",
   };
   renderMini();
-  $("#progress-value").replaceChildren(document.createTextNode(progress.toFixed(1)), Object.assign(document.createElement("small"), { textContent: "%" }));
+  const progressEl = $("#progress-value");
+  if (progressEl.firstChild?.nodeType === Node.TEXT_NODE) {
+    progressEl.firstChild.textContent = progress.toFixed(1);
+  } else {
+    progressEl.replaceChildren(document.createTextNode(progress.toFixed(1)), Object.assign(document.createElement("small"), { textContent: "%" }));
+  }
   $("#progress-fill").style.width = `${progress}%`;
   $("#progress").setAttribute("aria-valuenow", progress.toFixed(1));
-  const date = new Date(`${value.date}T12:00:00`);
-  $("#date-day").textContent = `${date.getMonth() + 1}月${date.getDate()}日`;
-  $("#date-weekday").textContent = ` · ${date.toLocaleDateString("zh-CN", { weekday: "long" })}`;
-  if (value.schedule) renderConfig(value.schedule);
+  if (value.date !== lastDate) {
+    lastDate = value.date;
+    const date = new Date(`${value.date}T12:00:00`);
+    $("#date-day").textContent = `${date.getMonth() + 1}月${date.getDate()}日`;
+    $("#date-weekday").textContent = ` · ${date.toLocaleDateString("zh-CN", { weekday: "long" })}`;
+  }
+  if (value.schedule && JSON.stringify(value.schedule) !== lastConfigSignature) renderConfig(value.schedule);
   renderInfo();
 }
 
@@ -447,6 +459,17 @@ $("#mini-widget").addEventListener("keydown", (event) => {
   else if (event.key === "Enter" && event.target === $("#mini-widget")) expand();
 });
 $("#mini-menu-close").addEventListener("click", () => closeMiniMenu());
+$("#mini-menu").addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  const items = [...$("#mini-menu").querySelectorAll("button:not([disabled])")];
+  if (!items.length) return;
+  const index = items.indexOf(document.activeElement);
+  const next = event.shiftKey
+    ? (index <= 0 ? items.length - 1 : index - 1)
+    : (index === -1 || index >= items.length - 1 ? 0 : index + 1);
+  event.preventDefault();
+  items[next].focus();
+});
 $("#mini-menu-settings").addEventListener("click", openSettings);
 $("#mini-menu-pin").addEventListener("click", () => { closeMiniMenu(); $("#pin-button").click(); });
 $("#mini-menu-hide").addEventListener("click", () => { closeMiniMenu(); void hide(); });
@@ -535,7 +558,7 @@ async function start() {
       unlisteners.push(await listen("toggle-mini-mode", toggleMiniModeFromTray));
       unlisteners.push(await listen("toggle-pomodoro", () => {
         tickPomodoro();
-        togglePomodoro();
+        if (!togglePomodoro() && document.hidden) void invoke("show_window").catch(() => {});
       }));
       unlisteners.push(await listen("widget-shown", () => { tickPomodoro(); void sync(); }));
       unlisteners.push(await listen("config-changed", () => { lastInfoTime = 0; void sync(); }));

@@ -10,7 +10,7 @@
   --mono: "Cascadia Code", Consolas, monospace;
 }
 * { box-sizing: border-box; }
-body { margin: 0; width: 360px; height: 480px; padding: 10px; overflow: hidden; }
+body { margin: 0; width: 360px; height: 480px; padding: 10px; overflow: hidden; background: transparent; }
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .55; }

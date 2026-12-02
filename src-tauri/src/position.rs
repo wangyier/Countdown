@@ -1,9 +1,89 @@
 use serde::{Deserialize, Serialize};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
 pub struct SavedPosition {
     pub x: i32,
     pub y: i32,
+}
+
+#[derive(Default)]
+struct PendingPosition {
+    latest: Option<(SavedPosition, Instant)>,
+}
+
+pub struct PositionSaver {
+    path: PathBuf,
+    shared: Arc<(Mutex<PendingPosition>, Condvar)>,
+}
+
+impl PositionSaver {
+    pub fn new(path: PathBuf) -> Self {
+        let shared = Arc::new((Mutex::new(PendingPosition::default()), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let worker_path = path.clone();
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*worker_shared;
+            let Ok(mut pending) = lock.lock() else {
+                return;
+            };
+            loop {
+                let Some((position, deadline)) = pending.latest else {
+                    pending = match cvar.wait(pending) {
+                        Ok(guard) => guard,
+                        Err(_) => return,
+                    };
+                    continue;
+                };
+                let now = Instant::now();
+                if now < deadline {
+                    let result = cvar.wait_timeout(pending, deadline - now);
+                    pending = match result {
+                        Ok((guard, _)) => guard,
+                        Err(_) => return,
+                    };
+                    continue;
+                }
+                pending.latest = None;
+                drop(pending);
+                if let Err(error) = crate::config::write_json_with_sync(&worker_path, &position, false) {
+                    eprintln!("窗口位置保存失败：{error}");
+                }
+                pending = match lock.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+            }
+        });
+        Self { path, shared }
+    }
+
+    pub fn schedule(&self, position: SavedPosition) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut pending) = lock.lock() {
+            pending.latest = Some((position, Instant::now() + SAVE_DEBOUNCE));
+            cvar.notify_one();
+        }
+    }
+
+    pub fn flush(&self) {
+        let (lock, _) = &*self.shared;
+        let position = lock
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.latest.take().map(|(pos, _)| pos));
+        if let Some(position) = position {
+            if let Err(error) = crate::config::write_json_with_sync(&self.path, &position, false) {
+                eprintln!("窗口位置保存失败：{error}");
+            }
+        }
+    }
 }
 
 impl SavedPosition {

@@ -1,13 +1,13 @@
 :root {
-  color-scheme: dark;
   font: 12px "Segoe UI", "Microsoft YaHei", sans-serif;
   color: var(--text, #eaf0e5);
   background: transparent;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; overflow: hidden; user-select: none; }
+body { margin: 0; overflow: hidden; user-select: none; background: transparent; }
 main {
+  color-scheme: dark;
   max-width: 260px;
   min-height: 52px;
   padding: 0 14px 10px;

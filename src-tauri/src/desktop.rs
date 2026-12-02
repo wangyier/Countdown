@@ -161,7 +161,12 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "pomodoro" => {
                 let _ = app.emit("toggle-pomodoro", ());
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.position_saver.flush();
+                }
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(move |tray, event| match event {
@@ -193,6 +198,10 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         tray.tooltip("我要第一个溜")
     };
     tray.build(app)?;
+    #[cfg(windows)]
+    if custom_hover {
+        tray_v4::install();
+    }
     update_tooltip(app.handle(), &app.state::<AppState>());
     Ok(())
 }
@@ -346,6 +355,146 @@ fn tooltip_text(
         lines.push(guandan);
     }
     lines.join("\n")
+}
+
+#[cfg(windows)]
+mod tray_v4 {
+    use std::{
+        mem::size_of,
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    use windows_sys::{
+        Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            System::Threading::GetCurrentProcessId,
+            UI::{
+                Shell::{
+                    DefSubclassProc, NIM_SETVERSION, NIN_POPUPCLOSE, NIN_POPUPOPEN,
+                    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
+                    Shell_NotifyIconW,
+                },
+                WindowsAndMessaging::{
+                    EnumWindows, GetClassNameW, GetWindowThreadProcessId, RegisterWindowMessageW,
+                    WM_CONTEXTMENU, WM_NCDESTROY, WM_RBUTTONUP,
+                },
+            },
+        },
+        core::BOOL,
+    };
+
+    const WM_USER_TRAYICON: u32 = 6002;
+    const SUBCLASS_ID: usize = 0x4344_5452;
+
+    fn taskbar_created_message() -> u32 {
+        static MSG: OnceLock<u32> = OnceLock::new();
+        *MSG.get_or_init(|| {
+            let name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            unsafe { RegisterWindowMessageW(name.as_ptr()) }
+        })
+    }
+
+    fn set_version_4(hwnd: HWND, icon_id: u32) -> bool {
+        let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = icon_id;
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) != 0 }
+    }
+
+    fn find_tray_hwnd() -> HWND {
+        struct Search {
+            pid: u32,
+            hwnd: HWND,
+        }
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let search = unsafe { &mut *(lparam as *mut Search) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != search.pid {
+                return 1;
+            }
+            let mut class_name = [0u16; 32];
+            let len = unsafe { GetClassNameW(hwnd, class_name.as_mut_ptr(), class_name.len() as i32) };
+            if len > 0 && String::from_utf16_lossy(&class_name[..len as usize]) == "tray_icon_app" {
+                search.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
+        let mut search = Search {
+            pid: unsafe { GetCurrentProcessId() },
+            hwnd: std::ptr::null_mut(),
+        };
+        unsafe {
+            EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
+        }
+        search.hwnd
+    }
+
+    static LAST_RBUTTONUP: Mutex<Option<Instant>> = Mutex::new(None);
+
+    pub(super) fn should_forward_context_menu(now: Instant, last_rbuttonup: Option<Instant>) -> bool {
+        last_rbuttonup.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_millis(200))
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        let taskbar_created = taskbar_created_message();
+        if taskbar_created != 0 && msg == taskbar_created {
+            let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            let _ = set_version_4(hwnd, 1);
+            return result;
+        }
+        if msg == WM_USER_TRAYICON {
+            let event = (lparam as u32) & 0xFFFF;
+            match event {
+                NIN_POPUPOPEN | NIN_POPUPCLOSE => return 0,
+                WM_RBUTTONUP => {
+                    if let Ok(mut last) = LAST_RBUTTONUP.lock() {
+                        *last = Some(Instant::now());
+                    }
+                    return unsafe { DefSubclassProc(hwnd, msg, wparam, WM_RBUTTONUP as isize) };
+                }
+                WM_CONTEXTMENU => {
+                    let forward = LAST_RBUTTONUP
+                        .lock()
+                        .map(|last| should_forward_context_menu(Instant::now(), *last))
+                        .unwrap_or(true);
+                    return if forward {
+                        unsafe { DefSubclassProc(hwnd, msg, wparam, WM_RBUTTONUP as isize) }
+                    } else {
+                        0
+                    };
+                }
+                _ => return unsafe { DefSubclassProc(hwnd, msg, wparam, event as isize) },
+            }
+        }
+        if msg == WM_NCDESTROY {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub(super) fn install() {
+        let hwnd = find_tray_hwnd();
+        if hwnd.is_null() {
+            return;
+        }
+        // Only enable version 4 after subclassing so callbacks are unpacked cleanly.
+        if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } != 0 {
+            let _ = set_version_4(hwnd, 1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -537,5 +686,20 @@ mod tests {
                     .unwrap();
             assert!(reminder_due(now, &sent, &config));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn context_menu_deduplicates_recent_right_button_up() {
+        let now = std::time::Instant::now();
+        assert!(tray_v4::should_forward_context_menu(now, None));
+        assert!(!tray_v4::should_forward_context_menu(
+            now + Duration::from_millis(50),
+            Some(now)
+        ));
+        assert!(tray_v4::should_forward_context_menu(
+            now + Duration::from_millis(250),
+            Some(now)
+        ));
     }
 }
