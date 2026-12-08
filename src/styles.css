@@ -124,6 +124,10 @@ input[role="switch"]:checked::after { background: var(--switch-thumb, #38482a); 
 .calendar-note { font-size: 9px; color: var(--muted-text, #87927d); line-height: 1.7; margin: 13px 0; }
 .form-error { font-size: 10px; line-height: 1.6; color: var(--error-text, #f0b7a2); margin: 10px 0; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; gap: 10px; margin-top: 14px; }
+.settings-about { margin-top: 14px; border-top: 1px solid var(--separator, #ffffff12); padding-top: 10px; font-size: 11px; }
+.settings-about summary { cursor: pointer; }
+.settings-about summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.settings-about p { margin: 7px 0 0; line-height: 1.7; color: var(--muted-text, #a7b19d); }
 .primary-button, .secondary-button { border: 0; padding: 10px 14px; border-radius: 8px; font-size: 11px; }
 .primary-button { background: var(--button-fill, var(--accent)); color: var(--button-text, #29351e); flex: 1; display: flex; justify-content: space-between; font-weight: 600; }
 .primary-button:hover { background: var(--button-hover, #ddf6b0); }

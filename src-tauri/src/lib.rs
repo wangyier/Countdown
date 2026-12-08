@@ -27,6 +27,7 @@ struct AppState {
 
 #[derive(Serialize)]
 struct AppInfo {
+    version: String,
     local_ip_suffix: Option<String>,
     warnings: Vec<String>,
 }
@@ -131,8 +132,9 @@ fn get_countdown_stats(state: tauri::State<'_, AppState>) -> Result<CountdownSta
 }
 
 #[tauri::command]
-fn get_app_info(state: tauri::State<'_, AppState>) -> Result<AppInfo, String> {
+fn get_app_info(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<AppInfo, String> {
     Ok(AppInfo {
+        version: app.package_info().version.to_string(),
         local_ip_suffix: local_ip_suffix(),
         warnings: state
             .runtime

@@ -311,6 +311,7 @@ function renderStats(value) {
 
 function renderInfo() {
   if (info) $("#ip-label").textContent = `IP · ${info.local_ip_suffix ?? "—"}`;
+  $("#about-version").textContent = desktop ? (info?.version ? `版本 ${info.version}` : "正在读取版本…") : "浏览器预览";
   const warnings = info?.warnings || [];
   const footer = $("#footer-label");
   footer.hidden = warnings.length === 0;

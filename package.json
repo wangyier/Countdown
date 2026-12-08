@@ -1,6 +1,6 @@
 {
   "name": "countdown-widget",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,7 @@
     "icons": "node scripts/generate-icons.mjs",
     "preview": "node scripts/preview.mjs",
     "test": "node tests/time.test.mjs",
-    "dev": "cargo tauri dev",
+    "dev": "cargo tauri dev --no-dev-server --additional-watch-folders ../src",
     "build": "cargo tauri build"
   }
 }

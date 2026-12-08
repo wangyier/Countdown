@@ -55,7 +55,7 @@ npm.cmd run preview
 npm.cmd test
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo tauri dev
+npm.cmd run dev
 
 # 退出调试后，构建便携 EXE（不生成安装包）
 cargo tauri build --no-bundle -- --locked
@@ -154,7 +154,7 @@ cargo tauri build -- --locked
 
 1. 请按文件逐步输出完整的代码实现，重点包含 `Cargo.toml`、`tauri.conf.json`、`calculator.rs`、`lib.rs/main.rs` 以及前端 `index.html`、`styles.css`、`main.js`。
 2. 时间计算应覆盖午夜切换、午休和上下班边界，避免负倒计时与无效进度。
-3. 请附上本地调试（`cargo tauri dev`）和正式打包（`cargo tauri build`）的完整操作指令。
+3. 请附上本地调试（`npm.cmd run dev`）和正式打包（`cargo tauri build`）的完整操作指令。
 
 ### 日期规则
 

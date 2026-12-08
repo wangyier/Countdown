@@ -129,6 +129,7 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &MenuItem::with_id(app, "mini", "切换迷你模式", true, None::<&str>)?,
             &pomodoro,
             &MenuItem::with_id(app, "settings", "配置设置", true, None::<&str>)?,
+            &MenuItem::with_id(app, "restart", "重启应用", true, None::<&str>)?,
             &MenuItem::with_id(app, "quit", "退出应用", true, None::<&str>)?,
         ],
     )?;
@@ -161,11 +162,15 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "pomodoro" => {
                 let _ = app.emit("toggle-pomodoro", ());
             }
-            "quit" => {
+            action @ ("restart" | "quit") => {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.position_saver.flush();
                 }
-                app.exit(0);
+                if action == "restart" {
+                    app.request_restart();
+                } else {
+                    app.exit(0);
+                }
             }
             _ => {}
         })
