@@ -19,14 +19,14 @@ const SHOW_DELAY: Duration = Duration::from_millis(200);
 const HIDE_DELAY: Duration = Duration::from_millis(300);
 const REFRESH: Duration = Duration::from_millis(250);
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 pub(super) struct Row {
     pub detail: String,
     pub time: String,
     pub progress: f64,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Serialize)]
 struct Panel {
     theme: crate::config::Theme,
     ip: Option<String>,
@@ -143,6 +143,32 @@ mod tests {
     }
 
     #[test]
+    fn repeated_snapshots_are_equal_until_the_display_changes() {
+        let config = crate::config::WorkConfig::default();
+        let start = Local
+            .with_ymd_and_hms(2026, 11, 27, 11, 44, 59)
+            .single()
+            .unwrap();
+        let timer = serde_json::from_value(serde_json::json!({
+            "phase": "focus",
+            "clock": { "kind": "paused", "milliseconds": 10_000 },
+            "duration_ms": 20_000,
+        }))
+        .unwrap();
+        let before = panel_at(&config, Some(timer), start).unwrap();
+        let same_second = panel_at(
+            &config,
+            Some(timer),
+            start + chrono::Duration::milliseconds(250),
+        )
+        .unwrap();
+        let next_second =
+            panel_at(&config, Some(timer), start + chrono::Duration::seconds(1)).unwrap();
+        assert!(before == same_second);
+        assert!(before != next_second);
+    }
+
+    #[test]
     fn placement_keeps_panel_inside_scaled_secondary_work_area() {
         let work = Bounds {
             origin: PhysicalPosition::new(-1920, 0),
@@ -226,6 +252,7 @@ struct Hover {
     last_inside: Instant,
     refreshed: Option<Instant>,
     panel: Option<Bounds>,
+    payload: Option<Panel>,
     dismissed: bool,
 }
 
@@ -244,6 +271,7 @@ impl Hover {
                 last_inside: now,
                 refreshed: None,
                 panel: None,
+                payload: None,
                 dismissed: false,
             });
         }
@@ -339,6 +367,7 @@ pub(super) fn dismiss(app: &tauri::AppHandle, rect: Rect) {
             if let Some(hover) = hover.as_mut() {
                 hover.dismissed = true;
                 hover.panel = None;
+                hover.payload = None;
             }
         }
     }
@@ -388,7 +417,7 @@ fn tick(app: &tauri::AppHandle) -> tauri::Result<()> {
     let center_y = f64::from(hover.icon.origin.y) + f64::from(hover.icon.size.height) / 2.0;
     let Some(monitor) = window
         .monitor_from_point(center_x, center_y)?
-        .or(window.primary_monitor()?)
+        .map_or_else(|| window.primary_monitor(), |monitor| Ok(Some(monitor)))?
     else {
         *state = None;
         return window.hide();
@@ -411,7 +440,10 @@ fn tick(app: &tauri::AppHandle) -> tauri::Result<()> {
         window.set_position(bounds.origin)?;
         window.set_size(bounds.size)?;
     }
-    window.emit("tray-panel", &panel)?;
+    if hover.payload.as_ref() != Some(&panel) {
+        window.emit("tray-panel", &panel)?;
+        hover.payload = Some(panel);
+    }
     if hover.panel.is_none() {
         window.show()?;
     }

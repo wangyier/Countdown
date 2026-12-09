@@ -1,4 +1,4 @@
-import { validateSchedule, formatCountdown, STATUS_DETAILS, miniDisplay } from "./time.js";
+import { countdownStats, validateSchedule, formatCountdown, STATUS_DETAILS, miniDisplay } from "./time.js";
 import { createPreviewBridge } from "./preview.js";
 import { attachWindowDrag, attachMiniDrag } from "./drag.js";
 import { Pomodoro, POMODORO_STORAGE_KEY, formatPomodoro, focusSchedule } from "./pomodoro.js";
@@ -16,6 +16,7 @@ const timeKeys = ["start_time", "end_time", "lunch_start_time", "lunch_end_time"
 const toggleKeys = ["autostart_enabled", "always_on_top", "reminder_enabled", "show_ip"];
 let invoke;
 let config;
+let workTimes;
 let info;
 let workMini;
 let activeView = "work";
@@ -28,8 +29,9 @@ let switchingMode = false;
 let modeRevision = 0;
 let miniMenuReturnFocus;
 let noticeTimeout;
-let lastSyncTime = 0;
 let lastInfoTime = 0;
+let refreshingInfo = false;
+let timer;
 let lastDate;
 let lastConfigSignature;
 let connectionError = false;
@@ -87,10 +89,12 @@ function selectView(view) {
   const label = view === "pomodoro" ? "番茄钟设置" : "打开设置";
   $("#settings-button").setAttribute("aria-label", label);
   $("#settings-button").title = label;
+  if (view === "work" && workTimes && !connectionError) renderCurrentTime();
   tickPomodoro();
 }
 
 function renderMini() {
+  if (!config?.mini_mode || document.hidden) return;
   const timer = pomodoro.active;
   const focus = pomodoro.phase === "focus";
   const value = timer ? {
@@ -115,6 +119,7 @@ function renderMini() {
 }
 
 function renderPomodoro(now) {
+  if (document.hidden || config?.mini_mode || activeView !== "pomodoro") return;
   const focus = pomodoro.phase === "focus";
   const plan = focusSchedule(config, now, pomodoro.minutes);
   const short = shortFocus(plan);
@@ -138,8 +143,6 @@ function renderPomodoro(now) {
   $("#pomodoro-interruptions").textContent = activity.interruptions;
   $("#pomodoro-next").textContent = short || pomodoro.wrapUpDuration ? "收尾完成后停止计时" : focus ? `下一段 · ${pomodoro.nextLongBreak ? "长休息" : "短休息"} ${pomodoro.minutes[pomodoro.nextLongBreak ? "longBreak" : "break"]} 分钟`
     : `下一段 · 专注 ${pomodoro.minutes.focus} 分钟`;
-  renderMini();
-  syncTrayPomodoro();
 }
 
 function shortFocus(plan) {
@@ -156,6 +159,8 @@ function tickPomodoro() {
   const finished = pomodoro.update(now, focusLimit);
   if (finished === "focus" || finished === "wrap-up") savePomodoro();
   renderPomodoro(now);
+  if (pomodoro.active || finished) renderMini();
+  syncTrayPomodoro();
 }
 
 function openPomodoroSettings() {
@@ -188,6 +193,9 @@ function togglePomodoro() {
     savePomodoro();
   }
   renderPomodoro(now);
+  renderMini();
+  syncTrayPomodoro();
+  scheduleTick();
   return true;
 }
 $("#pomodoro-start").addEventListener("click", togglePomodoro);
@@ -231,6 +239,7 @@ if (desktop) {
 }
 
 function renderConfig(value) {
+  workTimes = validateSchedule(value);
   config = value;
   lastConfigSignature = JSON.stringify(value);
   document.documentElement.dataset.theme = value.theme === "pink" ? "pink" : "green";
@@ -254,6 +263,26 @@ function renderConfig(value) {
 }
 
 function renderStats(value) {
+  if (value.schedule !== config && JSON.stringify(value.schedule) !== lastConfigSignature) renderConfig(value.schedule);
+  if (document.hidden) return;
+  const progress = Math.min(100, Math.max(0, value.progress_percent));
+  if (config.mini_mode) {
+    if (!pomodoro.active) {
+      const mini = miniDisplay(value);
+      const [hours, minutes] = mini.time.split(":");
+      workMini = {
+        ...mini,
+        status: value.status,
+        timeLabel: mini.words ? mini.time : `${hours}小时${minutes}分钟`,
+        mark: `${Math.round(progress)}%`,
+        progress,
+        progressLabel: "有效工时完成比例",
+      };
+      renderMini();
+    }
+    return;
+  }
+  if (activeView !== "work") return;
   const details = STATUS_DETAILS[value.status];
   if (!details) throw new Error("无法识别工作状态，请重新打开应用");
   $("#widget").dataset.status = value.status;
@@ -280,17 +309,6 @@ function renderStats(value) {
     bar.hidden = percent == null;
     if (percent != null) bar.value = percent;
   }
-  const progress = Math.min(100, Math.max(0, value.progress_percent));
-  const mini = miniDisplay(value);
-  workMini = {
-    ...mini,
-    status: value.status,
-    timeLabel: mini.words ? mini.time : `${parts[0]}小时${parts[1]}分钟`,
-    mark: `${Math.round(progress)}%`,
-    progress,
-    progressLabel: "有效工时完成比例",
-  };
-  renderMini();
   const progressEl = $("#progress-value");
   if (progressEl.firstChild?.nodeType === Node.TEXT_NODE) {
     progressEl.firstChild.textContent = progress.toFixed(1);
@@ -305,8 +323,10 @@ function renderStats(value) {
     $("#date-day").textContent = `${date.getMonth() + 1}月${date.getDate()}日`;
     $("#date-weekday").textContent = ` · ${date.toLocaleDateString("zh-CN", { weekday: "long" })}`;
   }
-  if (value.schedule && JSON.stringify(value.schedule) !== lastConfigSignature) renderConfig(value.schedule);
-  renderInfo();
+}
+
+function renderCurrentTime() {
+  renderStats({ ...countdownStats(workTimes), schedule: config });
 }
 
 function renderInfo() {
@@ -321,21 +341,32 @@ function renderInfo() {
   $("#schedule-note").textContent = `每天按设置的上下班和午休时间计算。${desktop ? "" : "预览模式不修改系统设置。"}`;
 }
 
+async function refreshInfo() {
+  if (!invoke || refreshingInfo || Date.now() - lastInfoTime < 30000) return;
+  refreshingInfo = true;
+  lastInfoTime = Date.now();
+  try {
+    info = await invoke("get_app_info");
+    if (!stopped) renderInfo();
+  } catch (error) {
+    if (!stopped) report(error);
+  } finally {
+    refreshingInfo = false;
+  }
+}
+
 async function sync() {
   if (!invoke || stopped) return;
   if (syncing) { pendingSync = true; return; }
   syncing = true;
   const revision = modeRevision;
   try {
-    const needsInfo = Date.now() - lastInfoTime > 30000;
-    const values = await Promise.all([
-      invoke("get_countdown_stats"),
-      needsInfo ? invoke("get_app_info") : Promise.resolve(info),
-    ]);
-    if (values[1]) { info = values[1]; if (needsInfo) lastInfoTime = Date.now(); }
+    void refreshInfo();
+    const stats = await invoke("get_countdown_stats");
+    if (stopped) return;
     if (revision !== modeRevision) { pendingSync = true; return; }
-    renderStats(values[0]);
-    lastSyncTime = Date.now();
+    renderStats(stats);
+    tickPomodoro();
     if (connectionError) { connectionError = false; notify("倒计时已重新同步"); }
   } catch (error) {
     if (!connectionError) { connectionError = true; notify(`同步失败：${String(error)}`, true); }
@@ -545,10 +576,14 @@ $("#footer-label").addEventListener("click", () => {
 $("#footer-label").addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") { event.preventDefault(); $("#footer-label").click(); }
 });
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { tickPomodoro(); void sync(); }
-});
-window.addEventListener("focus", () => { tickPomodoro(); void sync(); });
+function refreshWindow() {
+  tickPomodoro();
+  scheduleTick();
+  if (!document.hidden) void sync();
+}
+
+document.addEventListener("visibilitychange", refreshWindow);
+window.addEventListener("focus", refreshWindow);
 
 async function start() {
   try {
@@ -561,7 +596,7 @@ async function start() {
         tickPomodoro();
         if (!togglePomodoro() && document.hidden) void invoke("show_window").catch(() => {});
       }));
-      unlisteners.push(await listen("widget-shown", () => { tickPomodoro(); void sync(); }));
+      unlisteners.push(await listen("widget-shown", refreshWindow));
       unlisteners.push(await listen("config-changed", () => { lastInfoTime = 0; void sync(); }));
       unlisteners.push(await listen("app-error", ({ payload }) => notify(payload)));
     }
@@ -570,18 +605,30 @@ async function start() {
   } catch (error) { notify(`启动失败：${String(error)}`, true); }
 }
 
-const interval = setInterval(() => {
+function scheduleTick() {
+  clearTimeout(timer);
+  if (stopped || (document.hidden && !pomodoro.running)) return;
+  timer = setTimeout(tick, 1000 - Date.now() % 1000);
+}
+
+function tick() {
   tickPomodoro();
-  if (document.hidden) return;
-  if (lastSyncTime && Date.now() - lastSyncTime > 5000) {
-    $("#status-label").textContent = "等待同步";
+  if (!document.hidden) {
+    if (workTimes && !connectionError) {
+      renderCurrentTime();
+      void refreshInfo();
+    } else if (!syncing) {
+      void sync();
+    }
   }
-  void sync();
-}, 1000);
+  scheduleTick();
+}
+
 window.addEventListener("pagehide", () => {
   stopped = true;
-  clearInterval(interval);
+  clearTimeout(timer);
   for (const unlisten of unlisteners) unlisten();
 });
 tickPomodoro();
+scheduleTick();
 void start();

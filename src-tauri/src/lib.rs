@@ -132,16 +132,18 @@ fn get_countdown_stats(state: tauri::State<'_, AppState>) -> Result<CountdownSta
 }
 
 #[tauri::command]
-fn get_app_info(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<AppInfo, String> {
+fn get_app_info(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppInfo, String> {
+    let (show_ip, warnings) = {
+        let runtime = state.runtime.lock().map_err(|e| e.to_string())?;
+        (runtime.config.show_ip, runtime.warnings.clone())
+    };
     Ok(AppInfo {
         version: app.package_info().version.to_string(),
-        local_ip_suffix: local_ip_suffix(),
-        warnings: state
-            .runtime
-            .lock()
-            .map_err(|e| e.to_string())?
-            .warnings
-            .clone(),
+        local_ip_suffix: if show_ip { local_ip_suffix() } else { None },
+        warnings,
     })
 }
 

@@ -29,6 +29,30 @@ export function validateSchedule(config) {
   return values;
 }
 
+export function localDateString(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export function countdownStats([start, lunchStart, lunchEnd, end], now = new Date()) {
+  const time = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const total = lunchStart - start + end - lunchEnd;
+  let status;
+  let elapsed;
+  if (time < start) { status = "before_work"; elapsed = 0; }
+  else if (time < lunchStart) { status = "working"; elapsed = time - start; }
+  else if (time < lunchEnd) { status = "lunch_break"; elapsed = lunchStart - start; }
+  else if (time < end) { status = "working"; elapsed = lunchStart - start + time - lunchEnd; }
+  else { status = "after_work"; elapsed = total; }
+  return {
+    status,
+    date: localDateString(now),
+    progress_percent: elapsed / total * 100,
+    remaining_seconds: Math.max(0, end - time),
+    guandan_remaining_seconds: Math.max(0, lunchStart - time),
+    guandan_ready: time >= lunchStart && time < lunchEnd,
+  };
+}
+
 export function formatCountdown(seconds) {
   const value = Math.max(0, Math.floor(seconds));
   return [Math.floor(value / 3600), Math.floor(value / 60) % 60, value % 60]
