@@ -188,6 +188,10 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. }
                 if custom_hover =>
             {
+                #[cfg(windows)]
+                if !tray_v4::is_active() {
+                    return;
+                }
                 flyout::track(tray.app_handle(), rect)
             }
             TrayIconEvent::Leave { .. } if custom_hover => flyout::leave(tray.app_handle()),
@@ -197,16 +201,21 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             _ => {}
         });
-    let tray = if custom_hover {
-        tray
-    } else {
+    // Windows keeps the name for accessibility. Version 4 hides the system tip
+    // because tray-icon registers NIF_TIP without NIF_SHOWTIP.
+    let tray = if cfg!(windows) || !custom_hover {
         tray.tooltip("我要第一个溜")
+    } else {
+        tray
     };
-    tray.build(app)?;
+    let tray = tray.build(app)?;
     #[cfg(windows)]
-    if custom_hover {
-        tray_v4::install();
+    if custom_hover
+        && let Err(error) = tray.with_inner_tray_icon(|tray| tray_v4::install(tray.window_handle()))
+    {
+        eprintln!("无法配置 Windows 托盘提示：{error}");
     }
+    drop(tray);
     update_tooltip(app.handle(), &app.state::<AppState>());
     Ok(())
 }
@@ -366,26 +375,22 @@ fn tooltip_text(
 mod tray_v4 {
     use std::{
         mem::size_of,
-        sync::{Mutex, OnceLock},
+        sync::{
+            Mutex, OnceLock,
+            atomic::{AtomicBool, Ordering},
+        },
         time::{Duration, Instant},
     };
-    use windows_sys::{
-        Win32::{
-            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-            System::Threading::GetCurrentProcessId,
-            UI::{
-                Shell::{
-                    DefSubclassProc, NIM_SETVERSION, NIN_POPUPCLOSE, NIN_POPUPOPEN,
-                    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
-                    Shell_NotifyIconW,
-                },
-                WindowsAndMessaging::{
-                    EnumWindows, GetClassNameW, GetWindowThreadProcessId, RegisterWindowMessageW,
-                    WM_CONTEXTMENU, WM_NCDESTROY, WM_RBUTTONUP,
-                },
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{
+                DefSubclassProc, NIM_SETVERSION, NIN_POPUPCLOSE, NIN_POPUPOPEN,
+                NOTIFYICON_VERSION_4, NOTIFYICONDATAW, RemoveWindowSubclass, SetWindowSubclass,
+                Shell_NotifyIconW,
             },
+            WindowsAndMessaging::{RegisterWindowMessageW, WM_CONTEXTMENU, WM_NCDESTROY, WM_RBUTTONUP},
         },
-        core::BOOL,
     };
 
     const WM_USER_TRAYICON: u32 = 6002;
@@ -405,39 +410,17 @@ mod tray_v4 {
         nid.hWnd = hwnd;
         nid.uID = icon_id;
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) != 0 }
+        let active = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) != 0 };
+        VERSION_4_ACTIVE.store(active, Ordering::Relaxed);
+        active
     }
 
-    fn find_tray_hwnd() -> HWND {
-        struct Search {
-            pid: u32,
-            hwnd: HWND,
-        }
-        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let search = unsafe { &mut *(lparam as *mut Search) };
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-            if pid != search.pid {
-                return 1;
-            }
-            let mut class_name = [0u16; 32];
-            let len = unsafe { GetClassNameW(hwnd, class_name.as_mut_ptr(), class_name.len() as i32) };
-            if len > 0 && String::from_utf16_lossy(&class_name[..len as usize]) == "tray_icon_app" {
-                search.hwnd = hwnd;
-                return 0;
-            }
-            1
-        }
-        let mut search = Search {
-            pid: unsafe { GetCurrentProcessId() },
-            hwnd: std::ptr::null_mut(),
-        };
-        unsafe {
-            EnumWindows(Some(enum_proc), &mut search as *mut Search as LPARAM);
-        }
-        search.hwnd
+    pub(super) fn is_active() -> bool {
+        VERSION_4_ACTIVE.load(Ordering::Relaxed)
     }
 
+    static VERSION_4_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static ICON_ID: OnceLock<u32> = OnceLock::new();
     static LAST_RBUTTONUP: Mutex<Option<Instant>> = Mutex::new(None);
 
     pub(super) fn should_forward_context_menu(now: Instant, last_rbuttonup: Option<Instant>) -> bool {
@@ -455,10 +438,22 @@ mod tray_v4 {
         let taskbar_created = taskbar_created_message();
         if taskbar_created != 0 && msg == taskbar_created {
             let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            let _ = set_version_4(hwnd, 1);
+            if let Some(&icon_id) = ICON_ID.get() {
+                let _ = set_version_4(hwnd, icon_id);
+            }
             return result;
         }
         if msg == WM_USER_TRAYICON {
+            // Version 4 moves the nonzero icon ID to the high word of lParam.
+            // A legacy callback means Explorer still needs the version set.
+            let packed_icon_id = (lparam as u32) >> 16;
+            if packed_icon_id != 0 {
+                let _ = ICON_ID.set(packed_icon_id);
+                VERSION_4_ACTIVE.store(true, Ordering::Relaxed);
+            } else if wparam != 0 {
+                let icon_id = *ICON_ID.get_or_init(|| wparam as u32);
+                let _ = set_version_4(hwnd, icon_id);
+            }
             let event = (lparam as u32) & 0xFFFF;
             match event {
                 NIN_POPUPOPEN | NIN_POPUPCLOSE => return 0,
@@ -490,14 +485,17 @@ mod tray_v4 {
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
-    pub(super) fn install() {
-        let hwnd = find_tray_hwnd();
-        if hwnd.is_null() {
+    pub(super) fn install(hwnd: HWND) {
+        if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } == 0 {
+            eprintln!("无法配置 Windows 托盘提示。");
             return;
         }
-        // Only enable version 4 after subclassing so callbacks are unpacked cleanly.
-        if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } != 0 {
-            let _ = set_version_4(hwnd, 1);
+
+        // tray-icon uses sequential IDs starting at 1 and exposes only this icon's HWND.
+        // Enable v4 before the first hover. Legacy callbacks supply the exact ID if
+        // no candidate was registered yet or the library allocated a higher ID.
+        if let Some(icon_id) = (1..=8).find(|&id| set_version_4(hwnd, id)) {
+            let _ = ICON_ID.set(icon_id);
         }
     }
 }

@@ -16,7 +16,6 @@ const ROW_HEIGHT: u32 = 40;
 const BOTTOM_PADDING: u32 = 10;
 const POLL: Duration = Duration::from_millis(50);
 const SHOW_DELAY: Duration = Duration::from_millis(200);
-const HIDE_DELAY: Duration = Duration::from_millis(300);
 const REFRESH: Duration = Duration::from_millis(250);
 
 #[derive(PartialEq, Serialize)]
@@ -100,18 +99,42 @@ mod tests {
         let mut hover = None;
         Hover::track(&mut hover, icon, now);
         Hover::track(&mut hover, icon, now + Duration::from_millis(150));
+        let cursor_on_icon = PhysicalPosition::new(110.0, 110.0);
+        assert!(!Hover::clear_if_outside(&mut hover, cursor_on_icon));
         let candidate = hover.as_mut().unwrap();
-        assert!(!candidate.expired(false, now + SHOW_DELAY));
-        assert!(!candidate.ready(false, now + SHOW_DELAY));
-        assert!(candidate.ready(true, now + SHOW_DELAY));
+        assert!(candidate.ready(now + SHOW_DELAY));
         candidate.dismissed = true;
         Hover::track(&mut hover, icon, now + SHOW_DELAY);
-        let candidate = hover.as_ref().unwrap();
-        assert!(!candidate.ready(true, now + HIDE_DELAY));
-        assert!(candidate.expired(false, now + HIDE_DELAY));
-        hover = None;
-        Hover::track(&mut hover, icon, now + HIDE_DELAY);
-        assert!(hover.unwrap().ready(true, now + HIDE_DELAY + SHOW_DELAY));
+        assert!(!hover.as_ref().unwrap().ready(now + SHOW_DELAY + REFRESH));
+        assert!(Hover::clear_if_outside(
+            &mut hover,
+            PhysicalPosition::new(124.0, 110.0),
+        ));
+        let reentered = now + SHOW_DELAY + REFRESH;
+        Hover::track(&mut hover, icon, reentered);
+        let candidate = hover.unwrap();
+        assert!(!candidate.ready(reentered));
+        assert!(candidate.ready(reentered + SHOW_DELAY));
+    }
+
+    #[test]
+    fn moving_from_icon_into_visible_panel_clears_hover_immediately() {
+        let now = Instant::now();
+        let icon = Bounds {
+            origin: PhysicalPosition::new(100, 100),
+            size: PhysicalSize::new(24, 24),
+        };
+        let mut hover = None;
+        Hover::track(&mut hover, icon, now);
+        hover.as_mut().unwrap().panel = Some(Bounds {
+            origin: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(260, 92),
+        });
+        assert!(Hover::clear_if_outside(
+            &mut hover,
+            PhysicalPosition::new(110.0, 90.0),
+        ));
+        assert!(hover.is_none());
     }
 
     #[test]
@@ -249,7 +272,6 @@ fn placement(icon: Bounds, work: Bounds, size: PhysicalSize<u32>, gap: i32) -> B
 struct Hover {
     icon: Bounds,
     entered: Instant,
-    last_inside: Instant,
     refreshed: Option<Instant>,
     panel: Option<Bounds>,
     payload: Option<Panel>,
@@ -263,12 +285,10 @@ impl Hover {
         }
         if let Some(hover) = slot {
             hover.icon = icon;
-            hover.last_inside = now;
         } else {
             *slot = Some(Self {
                 icon,
                 entered: now,
-                last_inside: now,
                 refreshed: None,
                 panel: None,
                 payload: None,
@@ -277,17 +297,12 @@ impl Hover {
         }
     }
 
-    fn expired(&self, on_icon: bool, now: Instant) -> bool {
-        if self.dismissed {
-            !on_icon
-        } else {
-            now.duration_since(self.last_inside) >= HIDE_DELAY
-        }
+    fn clear_if_outside(slot: &mut Option<Self>, cursor: PhysicalPosition<f64>) -> bool {
+        slot.take_if(|hover| !hover.icon.contains(cursor)).is_some()
     }
 
-    fn ready(&self, on_icon: bool, now: Instant) -> bool {
+    fn ready(&self, now: Instant) -> bool {
         !self.dismissed
-            && (on_icon || self.panel.is_some())
             && now.duration_since(self.entered) >= SHOW_DELAY
             && self
                 .refreshed
@@ -376,10 +391,12 @@ pub(super) fn dismiss(app: &tauri::AppHandle, rect: Rect) {
 
 pub(super) fn leave(app: &tauri::AppHandle) {
     let state = app.state::<HoverState>();
-    if let Ok(mut hover) = state.hover.lock() {
-        if hover.as_ref().is_some_and(|session| session.dismissed) {
-            *hover = None;
-        }
+    let had_hover = state
+        .hover
+        .lock()
+        .is_ok_and(|mut hover| hover.take().is_some());
+    if had_hover {
+        hide(app);
     }
 }
 
@@ -397,19 +414,17 @@ fn tick(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Ok(mut state) = state.hover.lock() else {
         return Ok(());
     };
+    if state.is_none() {
+        return Ok(());
+    }
+    if Hover::clear_if_outside(&mut state, window.cursor_position()?) {
+        return window.hide();
+    }
     let Some(hover) = state.as_mut() else {
         return Ok(());
     };
     let now = Instant::now();
-    let cursor = window.cursor_position()?;
-    let on_icon = hover.icon.contains(cursor);
-    if on_icon || hover.panel.is_some_and(|panel| panel.contains(cursor)) {
-        hover.last_inside = now;
-    } else if hover.expired(on_icon, now) {
-        *state = None;
-        return window.hide();
-    }
-    if !hover.ready(on_icon, now) {
+    if !hover.ready(now) {
         return Ok(());
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "countdown"
-version = "0.3.10"
+version = "0.3.12"
 description = "我要第一个溜：下班与开饭倒计时桌面挂件"
 authors = ["you"]
 edition = "2024"
@@ -31,7 +31,6 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
